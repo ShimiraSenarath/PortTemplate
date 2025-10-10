@@ -1,4 +1,4 @@
-import React, { useState, forwardRef, useImperativeHandle } from "react";
+import React, { useState, forwardRef, useImperativeHandle, useEffect } from "react";
 import { Input, Button, Switch, Space, Typography } from 'antd';
 import { PlusOutlined, DeleteOutlined, UpOutlined, DownOutlined } from '@ant-design/icons';
 
@@ -17,6 +17,101 @@ type PortTemplateProps = {
 };
 
 const generateId = () => Math.random().toString(36).substr(2, 9);
+
+interface ConnectionLinesProps {
+  tree: Node[];
+  nodePositions: Record<string, { x: number; y: number }>;
+}
+
+function ConnectionLines({ tree, nodePositions }: ConnectionLinesProps) {
+  const renderConnections = (node: Node, parentId?: string) => {
+    const connections: JSX.Element[] = [];
+
+    // Render connection from parent to current node
+    if (parentId && nodePositions[parentId] && nodePositions[node.id]) {
+      const parent = nodePositions[parentId];
+      const child = nodePositions[node.id];
+
+      // Calculate positions - start from left corner of parent
+      const parentLeftX = parent.x; // Left edge of parent field
+      const parentCenterY = parent.y + 20; // Half height of input field
+      const childLeftX = child.x; // Left edge of child field
+      const childCenterY = child.y + 20; // Half height of child field
+
+      connections.push(
+        <g key={`connection-${parentId}-${node.id}`}>
+          {/* Vertical line from parent left edge down to child level */}
+          <line
+            x1={parentLeftX}
+            y1={parentCenterY}
+            x2={parentLeftX}
+            y2={childCenterY}
+            stroke="#d9d9d9"
+            strokeWidth="1"
+            strokeDasharray="4,4"
+          />
+          {/* Horizontal line from parent left edge to child left edge */}
+          <line
+            x1={parentLeftX}
+            y1={childCenterY}
+            x2={childLeftX}
+            y2={childCenterY}
+            stroke="#d9d9d9"
+            strokeWidth="1"
+            strokeDasharray="4,4"
+          />
+        </g>
+      );
+    }
+
+    // For 0th level nodes, add a vertical line from the top
+    if (node.level === 0 && nodePositions[node.id]) {
+      const nodePos = nodePositions[node.id];
+      const nodeLeftX = nodePos.x;
+      const nodeCenterY = nodePos.y + 20;
+
+      connections.push(
+        <g key={`root-line-${node.id}`}>
+          {/* Vertical line from top to 0th level node */}
+          <line
+            x1={nodeLeftX}
+            y1={0}
+            x2={nodeLeftX}
+            y2={nodeCenterY}
+            stroke="#d9d9d9"
+            strokeWidth="1"
+            strokeDasharray="4,4"
+          />
+        </g>
+      );
+    }
+
+    // Recursively render connections for children
+    if (node.children) {
+      node.children.forEach(child => {
+        connections.push(...renderConnections(child, node.id));
+      });
+    }
+
+    return connections;
+  };
+
+  return (
+    <svg
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: '100%',
+        height: '100%',
+        pointerEvents: 'none',
+        zIndex: 1
+      }}
+    >
+      {tree.map(node => renderConnections(node)).flat()}
+    </svg>
+  );
+}
 
 interface NodeControlsProps {
   node: Node;
@@ -79,7 +174,8 @@ function renderNode(
   readOnly: boolean,
   nodeReadOnlyStates: Record<string, boolean>,
   focusedNodeId: string | null,
-  setFocusedNodeId: (id: string | null) => void
+  setFocusedNodeId: (id: string | null) => void,
+  setNodePositions: React.Dispatch<React.SetStateAction<Record<string, { x: number; y: number }>>>
 ) {
   const isFocused = focusedNodeId === node.id;
   const isNodeReadOnly = nodeReadOnlyStates[node.id] || false;
@@ -87,17 +183,44 @@ function renderNode(
   return (
     <div key={node.id} style={{ marginBottom: '8px' }}>
       {/* Current node */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-        {/* Indentation for child nodes */}
-        {node.level > 0 && (
-          <div style={{ 
-            width: `${node.level * 20}px`, 
-            height: '1px',
-            borderLeft: '2px dotted #d9d9d9',
-            marginRight: '8px'
-          }} />
-        )}
-        
+      <div 
+        style={{ 
+          display: 'flex', 
+          alignItems: 'center', 
+          gap: '8px',
+          marginLeft: node.level > 0 ? `${node.level * 60}px` : '0'
+        }}
+        ref={(el) => {
+          if (el) {
+            requestAnimationFrame(() => {
+              const rect = el.getBoundingClientRect();
+              const containerRect = el.closest('.port-template-container')?.getBoundingClientRect();
+              if (containerRect) {
+                // Get the position of the input field within the container
+                const inputElement = el.querySelector('input');
+                if (inputElement) {
+                  const inputRect = inputElement.getBoundingClientRect();
+                  setNodePositions(prev => ({
+                    ...prev,
+                    [node.id]: {
+                      x: inputRect.left - containerRect.left,
+                      y: inputRect.top - containerRect.top
+                    }
+                  }));
+                } else {
+                  setNodePositions(prev => ({
+                    ...prev,
+                    [node.id]: {
+                      x: rect.left - containerRect.left,
+                      y: rect.top - containerRect.top
+                    }
+                  }));
+                }
+              }
+            });
+          }
+        }}
+      >
         <Input
           value={node.label}
           disabled={isNodeReadOnly}
@@ -118,8 +241,7 @@ function renderNode(
             flex: 1,
             maxWidth: '400px',
             borderColor: isFocused ? '#1890ff' : undefined,
-            boxShadow: isFocused ? '0 0 0 2px rgba(24, 144, 255, 0.2)' : undefined,
-            marginLeft: node.level > 0 ? '8px' : '0'
+            boxShadow: isFocused ? '0 0 0 2px rgba(24, 144, 255, 0.2)' : undefined
           }}
         />
         
@@ -140,14 +262,9 @@ function renderNode(
       
       {/* Render child nodes */}
       {node.children && node.children.length > 0 && (
-        <div style={{ 
-          marginLeft: node.level > 0 ? '20px' : '0',
-          marginTop: '8px',
-          borderLeft: '2px solid #e6f7ff',
-          paddingLeft: '12px'
-        }}>
+        <div style={{ marginTop: '8px' }}>
           {node.children.map((child) =>
-            renderNode(child, onUpdate, onAddChild, onAddSibling, onDelete, onToggleReadOnly, readOnly, nodeReadOnlyStates, focusedNodeId, setFocusedNodeId)
+            renderNode(child, onUpdate, onAddChild, onAddSibling, onDelete, onToggleReadOnly, readOnly, nodeReadOnlyStates, focusedNodeId, setFocusedNodeId, setNodePositions)
           )}
         </div>
       )}
@@ -163,6 +280,16 @@ export const PortTemplate = forwardRef<any, PortTemplateProps>(({
   const [readOnly, setReadOnly] = useState(initialReadOnly);
   const [nodeReadOnlyStates, setNodeReadOnlyStates] = useState<Record<string, boolean>>({});
   const [focusedNodeId, setFocusedNodeId] = useState<string | null>(null);
+  const [nodePositions, setNodePositions] = useState<Record<string, { x: number; y: number }>>({});
+
+  // Recalculate positions when tree changes
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setNodePositions(prev => ({ ...prev }));
+    }, 100);
+    
+    return () => clearTimeout(timer);
+  }, [tree]);
 
   // Update node label by id
   const updateNode = (id: string, label: string, nodes = tree): Node[] =>
@@ -319,7 +446,14 @@ export const PortTemplate = forwardRef<any, PortTemplateProps>(({
       </div>
 
       {/* Tree structure */}
-      <div style={{ minHeight: '300px' }}>
+      <div className="port-template-container" style={{ 
+        minHeight: '300px',
+        position: 'relative',
+        padding: '20px'
+      }}>
+        {/* Connection Lines */}
+        <ConnectionLines tree={tree} nodePositions={nodePositions} />
+        
         {tree.length === 0 ? (
           // Show "Add Port" button when no items exist
           <div style={{
@@ -373,7 +507,8 @@ export const PortTemplate = forwardRef<any, PortTemplateProps>(({
               readOnly, 
               nodeReadOnlyStates, 
               focusedNodeId, 
-              setFocusedNodeId
+              setFocusedNodeId,
+              setNodePositions
             )
           )
         )}
